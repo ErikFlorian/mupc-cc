@@ -90,8 +90,8 @@ int main(int argc, char **argv) {
     if ((uint8_t)memory[expectation.first] != (uint8_t)expectation.second) {
       std::cerr << "memory[0x" << std::hex << expectation.first
                 << "] expected 0x"
-                << (uint8_t)expectation.second << " got 0x"
-                << (uint8_t)memory[expectation.first]
+                << unsigned((uint8_t)expectation.second) << " got 0x"
+                << unsigned((uint8_t)memory[expectation.first])
                 << "\n";
       return 4;
     }

@@ -54,7 +54,16 @@ std::uint8_t encodeInstructionInternal(const std::string &mnemonic,
 }
 
 struct Token {
-  enum Kind { Word, Number, String, Character, Label, Reference, Comma } kind;
+  enum Kind {
+    Word,
+    Number,
+    String,
+    Character,
+    Label,
+    Reference,
+    Comma,
+    AddressByte // <label+N or >label+N; text keeps the leading < or >
+  } kind;
   std::string text;
 };
 
@@ -101,6 +110,22 @@ std::vector<Token> lex(const std::string &source) {
       while (i < source.size() && ident_char(source[i]))
         ++i;
       out.push_back({kind, source.substr(start, i - start)});
+      continue;
+    }
+    if (c == '<' || c == '>') {
+      const auto start = i++;
+      if (i == source.size() || !ident_start(source[i]))
+        throw std::runtime_error("expected label name after '<' or '>'");
+      while (i < source.size() && ident_char(source[i]))
+        ++i;
+      if (i + 1 < source.size() && source[i] == '+' &&
+          std::isdigit(static_cast<unsigned char>(source[i + 1]))) {
+        ++i;
+        while (i < source.size() &&
+               std::isdigit(static_cast<unsigned char>(source[i])))
+          ++i;
+      }
+      out.push_back({Token::AddressByte, source.substr(start, i - start)});
       continue;
     }
     if (c == '"' || c == '\'') {
@@ -215,7 +240,16 @@ long long parse_number(const std::string &text) {
 }
 
 struct Node {
-  enum Kind { Instruction, Byte, Word, Label, Reference, Origin } kind;
+  enum Kind {
+    Instruction,
+    Byte,
+    Word,
+    Label,
+    Reference,
+    Origin,
+    LowByte,
+    HighByte
+  } kind;
   std::string name;
   std::vector<std::uint8_t> data;
   unsigned opcode = 0;
@@ -225,6 +259,7 @@ struct Node {
   unsigned r2 = 0;
   unsigned size = 0;
   int origin = 0;
+  int offset = 0; // LowByte/HighByte: added to the label address
 };
 
 unsigned reg_index(const Token &token) {
@@ -278,7 +313,8 @@ std::uint8_t encodeSubInstruction(const std::string &mnemonic,
   return encodeInstructionInternal(mnemonic, 0, reg);
 }
 
-Image assemble(const std::string &source) {
+namespace {
+std::vector<Node> parseNodes(const std::string &source) {
   const auto tokens = lex(source);
   std::vector<Node> nodes;
   std::size_t i = 0;
@@ -314,6 +350,21 @@ Image assemble(const std::string &source) {
         nodes.push_back(std::move(n));
       } else if (word == "db") {
         Node n{};
+        if (i < tokens.size() && tokens[i].kind == Token::AddressByte) {
+          const auto &text = tokens[i++].text;
+          const auto plus = text.find('+');
+          n.kind = text[0] == '<' ? Node::LowByte : Node::HighByte;
+          n.name = text.substr(1, plus == std::string::npos ? plus : plus - 1);
+          if (plus != std::string::npos) {
+            const auto offset = parse_number(text.substr(plus + 1));
+            if (offset > 65535)
+              throw std::runtime_error("label offset is out of range");
+            n.offset = static_cast<int>(offset);
+          }
+          n.size = 1;
+          nodes.push_back(std::move(n));
+          continue;
+        }
         n.kind = Node::Byte;
         n.data = data_token(tokens.at(i++));
         n.size = static_cast<unsigned>(n.data.size());
@@ -336,6 +387,7 @@ Image assemble(const std::string &source) {
                                    token.text);
         Node n{};
         n.kind = Node::Instruction;
+        n.name = word;
         n.opcode = found->second.opcode;
         n.sub = found->second.sub;
         n.subop = found->second.subop;
@@ -360,7 +412,34 @@ Image assemble(const std::string &source) {
       throw std::runtime_error("unexpected data token; use db or dw");
     }
   }
+  return nodes;
+}
+} // namespace
 
+int assembledSize(const std::string &source) {
+  int size = 0;
+  for (const auto &node : parseNodes(source))
+    size += static_cast<int>(node.size);
+  return size;
+}
+
+FragmentInfo inspect(const std::string &source) {
+  FragmentInfo info;
+  for (const auto &node : parseNodes(source)) {
+    if (node.kind == Node::Label)
+      info.defined.push_back(node.name);
+    else if (node.kind == Node::Reference)
+      info.referenced.push_back(node.name);
+    else if (node.kind == Node::Origin)
+      info.origin = node.origin;
+    else if (node.kind == Node::Instruction)
+      info.mnemonics.push_back(node.name);
+  }
+  return info;
+}
+
+Image assemble(const std::string &source) {
+  const auto nodes = parseNodes(source);
   Image image;
   bool hasOrigin = false;
   for (const auto &node : nodes)
@@ -421,6 +500,14 @@ Image assemble(const std::string &source) {
       image.bytes.push_back(static_cast<std::uint8_t>((address >> 8) & 0xff));
       image.bytes.push_back(0xf3);
       image.bytes.push_back(static_cast<std::uint8_t>(address & 0xff));
+    } else if (node.kind == Node::LowByte || node.kind == Node::HighByte) {
+      const auto found = image.symbols.find(node.name);
+      if (found == image.symbols.end())
+        throw std::runtime_error("undefined label: " + node.name);
+      const auto address =
+          static_cast<unsigned>(found->second + node.offset) & 0xffffu;
+      image.bytes.push_back(static_cast<std::uint8_t>(
+          node.kind == Node::LowByte ? address & 0xff : address >> 8));
     } else {
       image.bytes.insert(image.bytes.end(), node.data.begin(), node.data.end());
     }

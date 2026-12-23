@@ -1,6 +1,6 @@
 # mupc-cc — pan_devecka
 
-`mupc-cc` is a C++17 compiler and assembler for the [MUPC hobby 8-bit CPU](https://github.com/danielde8/mupc/). It compiles one C-like source translation unit directly to a flat memory image; there is no linker or standard library. The compiler is built around the machine’s four registers: `a` and `b` are the two general-purpose registers, while `c` and `d` form the shared 16-bit address word. Expression values and call-frame data are kept in RAM.
+`mupc-cc` is a C++17 compiler and assembler for the [MUPC hobby 8-bit CPU](https://github.com/danielde8/mupc/). It compiles one C-like source translation unit directly to a flat memory image; there is no linker or standard library. The compiler is built around the machine’s four registers: `a` and `b` are the two general-purpose registers, while `c` and `d` form the shared 16-bit address word. Expressions are computed in registers, and the output is meant to be close to hand-written assembly: variables take RAM, intermediate results do not. See [how the compiler generates code](docs/architecture.md#how-the-compiler-generates-code).
 
 ## Build and run
 
@@ -77,13 +77,13 @@ Other standalone examples are in `examples/`: `hello.mc`, `factorial.mc`, `array
 
 An instruction byte is composed of a 4-bit opcode and two 2-bit register fields. Grouped operations use the first field as a sub-operation selector. The CPU’s full instruction set, exact register mapping, address behavior, and assembler syntax are documented in [docs/architecture.md](docs/architecture.md). See the upstream [`mupc-emu`](https://github.com/danielde8/mupc-emu) and [`mupc-asm`](https://github.com/DanielDe8/mupc-asm) projects.
 
-The compiler emits its own call and return sequences because MuPC has no native call instruction. Function slots and expression temporaries use fixed RAM addresses. Recursive calls save frame bytes on the hardware stack but reuse the same RAM locations for that function’s locals; a pointer to one activation’s local can therefore refer to a deeper activation’s reused slot. See the [language guide](docs/language.md) for this and other target-specific limits.
+The compiler emits its own call and return sequences because MuPC has no native call instruction. Local variables use fixed RAM addresses and share them when they are never in use together. Recursive calls save the locals they still need on the hardware stack but reuse the same RAM locations for that function’s locals; a pointer to one activation’s local can therefore refer to a deeper activation’s reused slot. See the [language guide](docs/language.md) for this and other target-specific limits.
 
 `_origin N;` works like NASM's `org N`: it sets the program's load and execution address without adding a bootstrap jump. The flat binary starts with the first instruction, so load it at `N` and start execution there. Arrays and structs are contiguous and have no padding. In compiler-managed RAM, pointers are stored low byte first; assembly `dw` emits a big-endian word.
 
-## Upstream emulator address bug
+## Running programs in the emulator
 
-The upstream emulator stores registers in signed 8-bit C values and has memory/jump address expressions that promote those bytes as signed integers. When address bytes have their high bit set, the resulting address can be wrong. This affects ordinary compiler output that reads/writes RAM or jumps through such addresses. The normalized test harness fixes address composition in a temporary copy of upstream `operations.c`; it does not patch or overwrite the upstream source tree. A small, safe-address smoke program is also run against the untouched upstream emulator. The exact procedure and limitation are in [docs/testing.md](docs/testing.md).
+Use a current checkout of [`mupc-emu`](https://github.com/danielde8/mupc-emu). Versions before its commit `1908bcf` combined address bytes as signed values, so memory accesses and jumps went to the wrong place whenever an address byte was `0x80` or higher. The test harness accepts such older sources too: it corrects them in a temporary copy and never changes the upstream source tree. The exact procedure is in [docs/testing.md](docs/testing.md).
 
 ## Documentation
 

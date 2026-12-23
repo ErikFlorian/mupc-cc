@@ -8,14 +8,14 @@ This guide describes the C-like source accepted by `mupc-cc`. It is intentionall
 |---|---:|---|
 | `int`, `char` | 1 byte | Signed 8-bit integer (`-128..127` when interpreted as signed) |
 | `uint` | 1 byte | Unsigned 8-bit integer (`0..255`) |
-| `T *` | 2 bytes | 16-bit pointer/address, high byte then low byte in memory |
+| `T *` | 2 bytes | 16-bit pointer/address, low byte then high byte in memory |
 | `T[N]` | `N * sizeof(T)` | Contiguous array |
 | `struct Name` | Sum of its fields | Packed fields, no alignment padding |
 | `void` | 0 bytes | Function result / pointer target only |
 
 Integer operations ultimately use 8-bit CPU arithmetic. Results stored in integer objects keep their low byte. Ordinary integer literals used as values must fit in 8 bits; larger literal values are accepted as pointer-cast addresses, as array indices, and by `_origin`. Pointer values are 16-bit addresses. An implicit signed `int`-to-pointer conversion sign-extends the byte; `uint`-to-pointer conversion zero-extends it. Explicit pointer-to-integer casts keep the low byte. `char` is an alias for `int`; character literals provide one byte and do not introduce a separate character type. There are no floats, long integers, unions, bit-fields, or standard library types.
 
-Structs may contain fields and arrays of supported object types. Fields are packed in declaration order. Arrays and structs can be initialized with brace lists; omitted elements are zero-filled. A string literal is stored as its bytes followed by a zero byte. `sizeof` computes the byte size of a type or expression, then stores that result in a one-byte `uint`; sizes above 255 wrap modulo 256.
+Structs may contain fields and arrays of supported object types. Fields are packed in declaration order. Arrays and structs can be initialized with brace lists; omitted elements are zero-filled. A string literal is stored as its bytes followed by a zero byte; equal literals share one copy, so do not write to them. `sizeof` computes the byte size of a type or expression, then stores that result in a one-byte `uint`; sizes above 255 wrap modulo 256.
 
 ```c
 struct Pixel { uint x; uint y; int shade; };
@@ -62,7 +62,7 @@ Supported expression operators include:
 
 The usual precedence and associativity are used. Conditions treat zero as false and nonzero as true. `&&`, `||`, and the conditional operator evaluate only the selected operands. Signed division truncates toward zero, and the remainder has the dividend's sign; division by zero emits the CPU shutdown instruction. Mixed `int`/`uint` arithmetic and comparisons interpret both bytes as unsigned. Shift counts use their low three bits (modulo eight); `int` right shifts propagate the sign bit and `uint` right shifts insert zero bits. Results retain their low byte, including signed overflow.
 
-Pointer indexing, dereference, address-of, `->`, and `.` are supported. Pointer addition/subtraction scales the integer offset by the pointed-to element size. Pointer difference is calculated from the 16-bit byte distance before division by the pointed-to element size; its final result is an 8-bit `int`, so the element count narrows to the signed byte range. Pointer-to-integer conversion requires an explicit cast and keeps the low address byte. Relational pointer comparisons use unsigned 16-bit addresses.
+Pointer indexing, dereference, address-of, `->`, and `.` are supported. Indexing an array outside its bounds is undefined; for arrays of up to 255 bytes the address wraps within a 256-byte page. Pointer addition/subtraction scales the integer offset by the pointed-to element size. Pointer arithmetic such as `p += 5` or `a + i` may leave the array, as long as the pointer is only compared there. `&a[i]` and `++`, however, must lead to an element or to just past the last one; an array of up to 255 bytes otherwise wraps as above. Pointer difference is the number of elements between two pointers into the same array, as an 8-bit `int`; it is meaningless if the byte distance is not a multiple of the element size. Pointer-to-integer conversion requires an explicit cast and keeps the low address byte. Relational pointer comparisons use unsigned 16-bit addresses.
 
 ```c
 uint data[3] = { 7, 8, 9 };
@@ -119,7 +119,7 @@ _asm("mov a, %1\nadi a\ndb %2\nmov %0, a"
      : "=b"(result) : "a"(value), "i"(2) : "cc", "memory");
 ```
 
-Outputs come first, followed by inputs; `%0`, `%1`, and so on refer to operands in that order. Use `=a`, `=b`, or `=r` for a write-only output and `+a`, `+b`, or `+r` for a read/write output. Inputs accept `a`, `b`, `r`, or `i`; `r` selects a free register from `a` and `b`, while `i` accepts a byte literal inserted into the template. Register operands and outputs must be one-byte integers, and outputs must be assignable lvalues. The optional clobber list accepts `a`, `b`, `c`, `d`, `cc`, and `memory`. The compiler does not preserve registers or analyze clobbers. `%%` inserts a literal percent sign and `%=` inserts a unique number.
+Outputs come first, followed by inputs; `%0`, `%1`, and so on refer to operands in that order. Use `=a`, `=b`, or `=r` for a write-only output and `+a`, `+b`, or `+r` for a read/write output. Inputs accept `a`, `b`, `r`, or `i`; `r` selects a free register from `a` and `b`, while `i` accepts a byte literal inserted into the template. Register operands and outputs must be one-byte integers, and outputs must be assignable lvalues. The optional clobber list accepts `a`, `b`, `c`, `d`, `cc`, and `memory`. The compiler assumes that a template reads and changes every register and all global variables, whatever the clobber list says. `%%` inserts a literal percent sign and `%=` inserts a unique number.
 
 The block form preserves token spacing and line breaks:
 
@@ -163,4 +163,4 @@ The string form accepts these register-taking sub-operation mnemonics: `inc`, `d
 
 The numeric form accepts a grouped primary opcode from `0..15` (selecting sub-operation zero), a packed opcode selector from `16..63` (primary opcode multiplied by four, plus the sub-operation number), or an instruction-byte prefix from `64..255` whose low two register bits are zero. For example, `7` selects `inc`, `29` selects `dec`, and `0x74` also selects `dec`. The register operand is always `a`; the pointer argument and numeric opcode cannot override it. Unknown, ungrouped, or no-register operations are rejected. The pointer expression is evaluated while preserving the registers and `c:d` state the sub-operation sees.
 
-These intrinsics need no headers. There is no general I/O library, allocator, or linker-provided runtime. Local objects and compiler temporaries have fixed RAM slots. Their storage is initialized from the image once; an uninitialized local is not re-zeroed on each function entry. A recursive re-entry into the same function reuses the same local addresses, so a pointer to an automatic object can observe the newer activation while recursion is in progress. The hardware stack saves frame bytes during calls, but it does not make those object addresses distinct. Deep recursion is limited by the emulator stack capacity.
+These intrinsics need no headers. There is no general I/O library, allocator, or linker-provided runtime. Local objects have fixed RAM slots, and locals that are never in use at the same time share them. An uninitialized local starts with the image's zero bytes and is not cleared on each function entry; if a function reads it before writing it, it keeps its value between calls. A recursive re-entry into the same function reuses the same local addresses, so a pointer to an automatic object can observe the newer activation while recursion is in progress. The hardware stack saves the locals that are still needed around a recursive call, but it does not make those object addresses distinct. Deep recursion is limited by the emulator stack capacity.
