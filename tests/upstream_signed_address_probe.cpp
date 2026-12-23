@@ -1,8 +1,8 @@
 /*
- * Probe the unmodified upstream emulator's signed-byte address behavior.
- * Build this against mupc-emu's operations.c and headers. For c:d = 0x0080,
- * the upstream expression (registers[2] << 8) | registers[3] sign-extends the
- * int8_t low byte and stores 0xff80 in jump_address instead of 0x0080.
+ * Probe how the unmodified upstream emulator forms addresses. Build this
+ * against mupc-emu's operations.c and headers. For c:d = 0x0080, sources from
+ * before the address_word() fix sign-extend the int8_t low byte and store
+ * 0xff80 in jump_address instead of 0x0080. Both versions are accepted.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -23,6 +23,9 @@ int main(void) {
   registers[2] = 0;
   registers[3] = (int8_t)0x80;
   operations[8](0, 0); /* unconditional SJM/JMP using c:d */
-  printf("c:d=0080 produced jump_address=%04x\n", jump_address);
-  return jump_address == 0xff80 ? 0 : 1;
+  printf("c:d=0080 produced jump_address=%04x (%s)\n", jump_address,
+         jump_address == 0x0080   ? "unsigned, correct"
+         : jump_address == 0xff80 ? "signed-address bug"
+                                  : "unexpected");
+  return jump_address == 0x0080 || jump_address == 0xff80 ? 0 : 1;
 }

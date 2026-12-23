@@ -81,6 +81,11 @@ struct Machine {
   std::array<uint8_t, 65536> stack{};
   uint16_t pc = 0, sp = 0, target = 0;
   bool carry = false, halted = false;
+  // Update carry with the formulas of the reference emulator, which compare
+  // signed bytes, instead of the arithmetic carry/borrow. Generated code has to
+  // work either way.
+  bool emulatorCarry = false;
+  uint32_t steps = 0;
   std::string output;
   static int8_t s8(uint8_t x) { return static_cast<int8_t>(x); }
   uint16_t address() const { return uint16_t((uint16_t(r[2]) << 8) | r[3]); }
@@ -90,7 +95,7 @@ struct Machine {
           "image exceeds 64K");
     std::copy(im.bytes.begin(), im.bytes.end(), mem.begin() + im.loadAddress);
     pc = static_cast<uint16_t>(im.loadAddress);
-    for (uint32_t step = 0; step < limit && !halted; ++step) {
+    for (steps = 0; steps < limit && !halted; ++steps) {
       uint8_t ins = mem[pc], op = ins >> 4, a = (ins >> 2) & 3, b = ins & 3;
       auto jump = [&] { target = address(); };
       switch (op) {
@@ -100,13 +105,13 @@ struct Machine {
       case 1: {
         uint16_t v = uint16_t(r[a]) + r[b];
         r[a] = uint8_t(v);
-        carry = v > 255;
+        carry = emulatorCarry ? s8(r[a]) < s8(r[b]) : v > 255;
         break;
       }
       case 2: {
-        uint8_t x = r[a];
-        r[a] = uint8_t(x - r[b]);
-        carry = x < r[b];
+        uint8_t x = r[a], y = r[b];
+        r[a] = uint8_t(x - y);
+        carry = emulatorCarry ? s8(r[a]) > s8(r[b]) : x < y;
         break;
       }
       case 3:
@@ -131,15 +136,15 @@ struct Machine {
           carry = r[b] == 0;
         } else if (a == 1) {
           --r[b];
-          carry = r[b] == 255;
+          carry = emulatorCarry ? s8(r[b]) < 0 : r[b] == 255;
         } else if (a == 2) {
           uint16_t v = uint16_t(r[b]) + carry;
           r[b] = uint8_t(v);
-          carry = v > 255;
+          carry = emulatorCarry ? s8(r[b]) < s8(ins) : v > 255;
         } else {
           uint8_t x = r[b];
           r[b] = uint8_t(x - carry);
-          carry = x < carry;
+          carry = emulatorCarry ? s8(r[b]) < 1 : x < carry;
         }
         break;
       case 8:
@@ -170,9 +175,10 @@ struct Machine {
           r[b] = mem[address()];
         else if (a == 1)
           mem[address()] = r[b];
-        else if (a == 2)
+        else if (a == 2) {
+          check(sp != 0, "hardware stack underflow");
           r[b] = stack[--sp];
-        else
+        } else
           stack[sp++] = r[b];
         break;
       case 13: {
@@ -295,17 +301,26 @@ void preprocessingTest() {
                "cycle\n";
 }
 void runCase(const std::string &name, const std::string &src,
-             const std::vector<std::pair<std::string, uint8_t>> &checks) {
+             const std::vector<std::pair<std::string, uint8_t>> &checks,
+             const std::string &output = {}) {
   Image im = build(src);
-  Machine m;
-  m.run(im);
-  for (const auto &c : checks)
-    check(m.global(im, c.first) == c.second, name + ": " + c.first);
+  for (bool emulatorCarry : {false, true}) {
+    Machine m;
+    m.emulatorCarry = emulatorCarry;
+    m.run(im);
+    for (const auto &c : checks)
+      check(m.global(im, c.first) == c.second,
+            name + ": " + c.first + " is " +
+                std::to_string(m.global(im, c.first)) + ", expected " +
+                std::to_string(c.second) +
+                (emulatorCarry ? " (emulator carry)" : ""));
+    check(m.output == output, name + ": output <" + m.output + ">");
+  }
   std::string slug = name;
   for (char &c : slug)
     if (!std::isalnum((unsigned char)c))
       c = '_';
-  emitImage(slug, im, checks);
+  emitImage(slug, im, checks, output);
   std::cout << "[ok] " << name << "\n";
 }
 void focusedTests() {
@@ -528,9 +543,9 @@ int main(){ result=73; _halt(); }
   {
     Image im = build("_origin 1; int main(){ _halt(); }");
     check(im.loadAddress == 1, "_origin sets the binary load address");
-    check(im.bytes.size() > 4 && im.bytes.front() == 0xf2 &&
-              im.bytes[4] == 0x02,
-          "nonzero origin begins with entry setup and has no bootstrap jump");
+    check(im.symbols.at("__entry") == 1 && im.bytes.size() == 1 &&
+              im.bytes.front() == 0xe8,
+          "nonzero origin begins with the program and has no bootstrap jump");
     std::cout << "[ok] origin has no bootstrap jump\n";
   }
 }

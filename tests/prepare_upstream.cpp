@@ -3,6 +3,16 @@
 #include <iterator>
 #include <string>
 
+namespace {
+std::string withoutSpaces(const std::string &s) {
+  std::string out;
+  for (char c : s)
+    if (c != ' ' && c != '\t')
+      out += c;
+  return out;
+}
+} // namespace
+
 int main(int argc, char **argv) {
   bool addressesOnly = argc == 4 && std::string(argv[3]) == "--addresses-only";
   if (argc != 3 && !addressesOnly) {
@@ -41,7 +51,11 @@ int main(int argc, char **argv) {
     n += unsignedAddress.size();
     ++count;
   }
-  if (count < 1) {
+  // Upstream fixed this in address_word(); there is nothing left to correct.
+  const bool alreadyUnsigned =
+      withoutSpaces(s).find("(uint8_t)registers[2]<<8)|(uint8_t)registers[3]") !=
+      std::string::npos;
+  if (count == 0 && !alreadyUnsigned) {
     std::cerr << "upstream address anchors not found\n";
     return 2;
   }
